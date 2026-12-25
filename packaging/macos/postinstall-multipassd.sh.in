@@ -4,10 +4,18 @@ set -e
 # Launch agent location
 LAUNCH_AGENT_SRC="$3@CPACK_PACKAGING_INSTALL_PREFIX@/Resources/@MULTIPASSD_PLIST@"
 LAUNCH_AGENT_DEST="$3/Library/LaunchDaemons/@MULTIPASSD_PLIST@"
+PLIST_NAME="@MULTIPASSD_PLIST@"
+SERVICE="system/${PLIST_NAME%.plist}"
 
 # Uninstall old launch agent
 if [ -f "$LAUNCH_AGENT_DEST" ]; then
-    launchctl unload -w "$LAUNCH_AGENT_DEST"
+    launchctl bootout "$SERVICE" 2>/dev/null || true
+    # Stopping takes a while when instances are running: loading the new daemon
+    # before the old one has gone fails with "5: Input/output error".
+    for _ in $(seq 1 120); do
+        launchctl print "$SERVICE" >/dev/null 2>&1 || break
+        sleep 1
+    done
     rm -fv "$LAUNCH_AGENT_DEST"
 fi
 
@@ -17,8 +25,17 @@ chown -R root:wheel "${3}@CPACK_PACKAGING_INSTALL_PREFIX@"
 # Create log dir and ensure correct permissions
 mkdir -p "$3/Library/Logs/Multipass" -m 755
 
-# Install launch agent
+# Install launch agent. "launchctl load" reports success even when it fails,
+# so use "bootstrap", try again, and fail the installation if it never works.
 cp -v "$LAUNCH_AGENT_SRC" "$LAUNCH_AGENT_DEST"
-launchctl load -w "$LAUNCH_AGENT_DEST"
+launchctl enable "$SERVICE"
+for attempt in 1 2 3 4 5; do
+    launchctl bootstrap system "$LAUNCH_AGENT_DEST" && break
+    if [ "$attempt" = 5 ]; then
+        echo "The Multipass daemon could not be started" >&2
+        exit 1
+    fi
+    sleep 2
+done
 
 exit 0
